@@ -8,7 +8,11 @@
 #
 # Ventilations produites : global, année, sexe, situation matrimoniale,
 # grade et CITP.
-# Deux analyses ciblent les années d'expérience révolues 10 et 15.
+# Deux analyses ciblent les années d'expérience révolues 10 et 15, par année
+# et par trimestre de paie. L'expérience est recalculée à chaque mois de paie :
+# « Par année » fait la moyenne de tous les mois de l'année (12 mois si l'année
+# est complète), « Par trimestre » celle des 3 mois du trimestre (T4 = octobre
+# à décembre), sur les agents ayant 10 (15) ans révolus au mois de la paie.
 #
 # Sources : panel_trajectoire_clean.parquet (expérience corrigée) et
 #           base_avec_statut_corrigee.parquet (salaires et statuts après 07a).
@@ -88,7 +92,7 @@ DAYS_PER_YEAR   = 365.25
 BAREMES_EXCLUS  = ("GREFFE", "MAGISTRAT", "CORPS DIPL", "CORPS PREF")
 
 OUTDIR   = Path("analyse_experience_out")   # copie locale (inspection)
-CACHE    = OUTDIR / "_cache_trajectoire_statuts_v3_criteres_07b.parquet"
+CACHE    = OUTDIR / "_cache_trajectoire_statuts_v4_trimestre.parquet"
 FICHIER_XLSX = OUTDIR / "salaire_experience.xlsx"
 
 METRIQUES = {
@@ -97,6 +101,8 @@ METRIQUES = {
 }
 _COLS_NUMERIQUES_ORDRE = ("n_obs", "n_agents", "salaire_moyen", "salaire_median",
                            "p25", "p75", "min", "max")
+# Colonnes de groupe gardées en entier (les autres sont converties en texte)
+_GROUPES_ENTIERS = ("annee", "trimestre")
 
 LIB_METRIQUE = {
     "M1_sans_alloc": "M1 — montant_brut_sans_ind_sans_alloc  (hors indemnités, hors allocation familiale)",
@@ -275,6 +281,7 @@ def construire_cache(chemin_parquet: Path, chemin_statuts: Path) -> None:
         .select([
             pl.col("matricule").cast(pl.Utf8),
             pl.col("annee").cast(pl.Int32),
+            ((pl.col("mois").cast(pl.Int32) - 1) // 3 + 1).cast(pl.Int32).alias("trimestre"),
             pl.col("_sexe_std").alias("sexe"),   # Homme / Femme, comme 07b (SEXE_STD de l'étape 07)
             pl.col("annees_experience"),
             pl.col("m1"), pl.col("m2"),
@@ -361,7 +368,7 @@ def tableau_stats(lf: pl.LazyFrame, largeur: int, metrique: str, groupe: list[st
         .with_columns(
             [expr_classe(largeur).alias("classe_experience"), expr_borne_inf(largeur).alias("_borne")]
             + [pl.col(c).cast(pl.Utf8).fill_null("(NC)").alias(c)
-               for c in groupe if c != "annee"]
+               for c in groupe if c not in _GROUPES_ENTIERS]
         )
     )
     par = ["_borne", "classe_experience"] + groupe
@@ -387,7 +394,7 @@ def tableau_annee_exacte(lf: pl.LazyFrame, metrique: str, annees: int,
     if groupe:
         return (base.with_columns([
                     pl.col(c).cast(pl.Utf8).fill_null("(NC)").alias(c)
-                    for c in groupe if c != "annee"
+                    for c in groupe if c not in _GROUPES_ENTIERS
                 ])
                 .group_by(groupe).agg(_aggregats(col_val)).sort(groupe).collect())
     return base.select(_aggregats(col_val)).collect()
@@ -399,6 +406,7 @@ def tableau_annee_exacte(lf: pl.LazyFrame, metrique: str, annees: int,
 ENTETES = {
     "classe_experience": "Classe d'expérience",
     "annee": "Année",
+    "trimestre": "Trimestre",
     "sexe": "Sexe",
     "situation_matrimoniale": "Situation matrimoniale",
     "GRADE": "Grade",
@@ -480,7 +488,7 @@ def _ajuster_largeurs(ws, blocs):
         for j, c in enumerate(df.columns, start=1):
             if c in _COLS_NUMERIQUES:
                 largeur = 20 if c in {"salaire_moyen", "salaire_median"} else 18
-            elif c == "annee":
+            elif c in _GROUPES_ENTIERS:
                 largeur = 12
             elif c == "classe_experience":
                 largeur = 22
@@ -582,6 +590,7 @@ def ecrire_metadonnees(wb, annees_couvertes):
         ("prise_service manquante", "exclue du calcul d'expérience."),
         ("Statistiques", "n_obs = observations (agent-mois) ; n_agents = matricules distincts du groupe ; salaire moyen/médian, P25, P75, min, max (FCFA)."),
         ("10 et 15 ans", "Expérience en années révolues : 10 ans = [10, 11[, 15 ans = [15, 16[. Les statistiques suivent les mêmes exclusions et unités que les autres feuilles."),
+        ("Période", "L'expérience est recalculée à chaque mois de paie ; un agent n'est compté que les mois où il a 10 (15) ans révolus. « Par année » = moyenne de tous les mois de paie de l'année (12 mois si l'année est complète, pas une valeur de fin d'année) ; « Par trimestre » = moyenne des 3 mois du trimestre (T1 = janvier-mars, …, T4 = octobre-décembre)."),
     ]
     r = 4
     for cle, val in lignes:
@@ -647,7 +656,7 @@ def main() -> None:
     dates_sources = [s3.head_object(Bucket=BUCKET_GOLD, Key=key)["LastModified"].timestamp()
                      for key in sources]
     if (CACHE.exists() and not args.force
-            and "_organisme" in pl.scan_parquet(str(CACHE)).collect_schema().names()
+            and {"_organisme", "trimestre"} <= set(pl.scan_parquet(str(CACHE)).collect_schema().names())
             and CACHE.stat().st_mtime >= max(dates_sources)):
         print(f"  ↺ Cache local réutilisé : {CACHE}  (--force pour reconstruire)")
     else:
@@ -694,10 +703,16 @@ def main() -> None:
         nom_feuille = f"Experience{annees}Ans"
         desc = f"Agents ayant {annees} années d'expérience révolues [{annees}, {annees + 1}["
         blocs = []
+        # Tableaux par trimestre après les tableaux annuels M1 puis M2 : produire_bulletin.py
+        # lit les deux premiers tableaux « Année » de la feuille comme M1 et M2 annuels.
         for metrique in METRIQUES:
-            for libelle, groupe in (("Ensemble", []), ("Par année", ["annee"])):
+            for libelle, groupe in (("Ensemble", []),
+                                    ("Par année (moyenne de tous les mois de paie de l'année)", ["annee"])):
                 df = tableau_annee_exacte(lf, metrique, annees, groupe)
                 blocs.append((f"{LIB_METRIQUE[metrique]} — {libelle}", df))
+        for metrique in METRIQUES:
+            df = tableau_annee_exacte(lf, metrique, annees, ["annee", "trimestre"])
+            blocs.append((f"{LIB_METRIQUE[metrique]} — Par trimestre (moyenne des 3 mois de paie du trimestre)", df))
         blocs_par_feuille[nom_feuille] = (f"Expérience : {annees} ans révolus", desc, blocs)
         ordre_sommaire.append(("Expérience ciblée", nom_feuille, f"{annees} ans révolus", desc,
                                len(blocs[0][1])))
