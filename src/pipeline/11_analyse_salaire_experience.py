@@ -51,6 +51,7 @@
 # ============================================================
 
 import argparse
+import datetime
 import os
 import tempfile
 import time
@@ -81,6 +82,7 @@ BUCKET_STAGING = os.getenv("BUCKET_STAGING", "staging")
 
 KEY_PANEL      = "panel_admin/trajectoire-pro/panel_trajectoire_clean.parquet"
 KEY_STATUTS    = "panel_admin/base_avec_statut_corrigee.parquet"
+KEY_PANEL_ANNEE = "panel_admin/panel_{annee}.parquet"   # panels bruts de l'étape 06 (option --ps-notebook)
 PREFIX_EXPORTS = "panel_admin/exports_gold"
 OUTPUT_KEY     = f"{PREFIX_EXPORTS}/salaire_experience.xlsx"
 
@@ -94,6 +96,12 @@ BAREMES_EXCLUS  = ("GREFFE", "MAGISTRAT", "CORPS DIPL", "CORPS PREF")
 OUTDIR   = Path("analyse_experience_out")   # copie locale (inspection)
 CACHE    = OUTDIR / "_cache_trajectoire_statuts_v4_trimestre.parquet"
 FICHIER_XLSX = OUTDIR / "salaire_experience.xlsx"
+
+# Option --ps-notebook : méthode du notebook Traiment_Data_Solde_1 (src/research/nb) —
+# prise de service lue sur la paie la plus récente de l'agent (au lieu de la date
+# modale de l'étape 10) et ancienneté arrondie à 2 décimales. Sorties séparées.
+PS_NOTEBOOK = False
+SUFFIXE_PS_NOTEBOOK = "_ps_notebook"
 
 METRIQUES = {
     "M1_sans_alloc": "m1",   # montant_brut_sans_ind_sans_alloc
@@ -196,7 +204,35 @@ def telecharger_source(key: str, nom_local: str) -> Path:
     return tmp
 
 
-def construire_cache(chemin_parquet: Path, chemin_statuts: Path) -> None:
+def parse_date_notebook(col: str) -> pl.Expr:
+    """Lecture des dates du notebook Traiment_Data_Solde_1 (_clean_dates_generic) :
+    formats texte, dates nulles (00/00/0000) écartées, numéros de série Excel convertis."""
+    s = pl.col(col).cast(pl.Utf8, strict=False).str.strip_chars()
+    serie = s.cast(pl.Float64, strict=False)
+    excel = (pl.when(serie.is_between(1, 60000))
+               .then(pl.lit(datetime.date(1899, 12, 30)) + pl.duration(days=serie.floor().cast(pl.Int64))))
+    return pl.coalesce([parse_date_multi(col), excel])
+
+
+def prise_service_recente(chemins_bruts: list[Path]) -> pl.LazyFrame:
+    """Prise de service lue sur la paie la plus récente de chaque matricule (méthode du notebook).
+    Plusieurs lignes le même dernier mois (multi-postes) : la plus ancienne date est retenue."""
+    brut = pl.concat([pl.scan_parquet(str(p)).select(["matricule", "annee", "mois", "prise_service"])
+                      for p in chemins_bruts])
+    derniere = (brut.with_columns(pl.col("matricule").cast(pl.Utf8),
+                                  (pl.col("annee").cast(pl.Int32) * 100 + pl.col("mois").cast(pl.Int32)).alias("_am"))
+                    .filter(pl.col("_am") == pl.col("_am").max().over("matricule"))
+                    .with_columns(parse_date_notebook("prise_service").alias("_ps_recente")))
+    ex_aequo = (derniere.group_by("matricule").agg(pl.col("_ps_recente").drop_nulls().n_unique().alias("k"))
+                .filter(pl.col("k") > 1).select(pl.len()).collect().item())
+    print(f"    Prise de service « paie la plus récente » : {ex_aequo:,} matricules avec plusieurs "
+          "dates le dernier mois (la plus ancienne est retenue)")
+    return (derniere.group_by("matricule")
+                    .agg(pl.col("_ps_recente").min().cast(pl.Utf8).alias("_ps_recente")))
+
+
+def construire_cache(chemin_parquet: Path, chemin_statuts: Path,
+                     ps_recente: pl.LazyFrame | None = None) -> None:
     OUTDIR.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
 
@@ -266,6 +302,14 @@ def construire_cache(chemin_parquet: Path, chemin_statuts: Path) -> None:
     for ligne in exclus.iter_rows(named=True):
         print(f"      {ligne['_bareme_filtre']}: {ligne['n_obs']:,}")
 
+    if ps_recente is not None:
+        # Méthode du notebook : la prise de service de la paie la plus récente remplace la date modale (étape 10)
+        jointure = (jointure.join(ps_recente, on="matricule", how="left")
+                    .with_columns(pl.col("_ps_recente").alias("prise_service")).drop("_ps_recente"))
+    anciennete = (pl.col("_periode") - pl.col("_ps_dt")).dt.total_days() / DAYS_PER_YEAR
+    if ps_recente is not None:
+        anciennete = anciennete.round(2)   # comme build_anciennete_simple du notebook
+
     lf = (
         jointure
         .filter(~pl.col("_bareme_filtre").is_in(BAREMES_EXCLUS).fill_null(False))
@@ -274,10 +318,7 @@ def construire_cache(chemin_parquet: Path, chemin_statuts: Path) -> None:
             pl.date(pl.col("annee").cast(pl.Int32),
                     pl.col("mois").cast(pl.Int32), 1).alias("_periode"),
         ])
-        .with_columns(
-            ((pl.col("_periode") - pl.col("_ps_dt")).dt.total_days() / DAYS_PER_YEAR)
-            .cast(pl.Float32).alias("annees_experience")
-        )
+        .with_columns(anciennete.cast(pl.Float32).alias("annees_experience"))
         .select([
             pl.col("matricule").cast(pl.Utf8),
             pl.col("annee").cast(pl.Int32),
@@ -592,6 +633,8 @@ def ecrire_metadonnees(wb, annees_couvertes):
         ("10 et 15 ans", "Expérience en années révolues : 10 ans = [10, 11[, 15 ans = [15, 16[. Les statistiques suivent les mêmes exclusions et unités que les autres feuilles."),
         ("Période", "L'expérience est recalculée à chaque mois de paie ; un agent n'est compté que les mois où il a 10 (15) ans révolus. « Par année » = moyenne de tous les mois de paie de l'année (12 mois si l'année est complète, pas une valeur de fin d'année) ; « Par trimestre » = moyenne des 3 mois du trimestre (T1 = janvier-mars, …, T4 = octobre-décembre)."),
     ]
+    if PS_NOTEBOOK:
+        lignes.append(("Prise de service", "Option --ps-notebook : date lue sur la paie la plus récente de l'agent (panels bruts de l'étape 06, dates nulles écartées, numéros de série Excel convertis), au lieu de la date modale de l'étape 10 ; ancienneté arrondie à 2 décimales (méthode du notebook Traiment_Data_Solde_1)."))
     r = 4
     for cle, val in lignes:
         _cell(ws, r, 1, cle, font=Font(bold=True))
@@ -642,7 +685,18 @@ def main() -> None:
                     help="Ne pas supprimer le panel trajectoire nettoyé téléchargé")
     ap.add_argument("--sans-upload", action="store_true",
                     help="Créer seulement la copie Excel locale, sans remplacer la sortie MinIO")
+    ap.add_argument("--ps-notebook", action="store_true",
+                    help="Prise de service de la paie la plus récente et ancienneté arrondie à 2 décimales "
+                         "(méthode du notebook Traiment_Data_Solde_1) ; cache et sorties suffixés "
+                         f"« {SUFFIXE_PS_NOTEBOOK} »")
     args = ap.parse_args()
+
+    global CACHE, FICHIER_XLSX, OUTPUT_KEY, PS_NOTEBOOK
+    if args.ps_notebook:
+        PS_NOTEBOOK = True
+        CACHE = CACHE.with_name(CACHE.stem + SUFFIXE_PS_NOTEBOOK + CACHE.suffix)
+        FICHIER_XLSX = FICHIER_XLSX.with_name(FICHIER_XLSX.stem + SUFFIXE_PS_NOTEBOOK + FICHIER_XLSX.suffix)
+        OUTPUT_KEY = OUTPUT_KEY.replace(".xlsx", f"{SUFFIXE_PS_NOTEBOOK}.xlsx")
 
     print("=" * 70)
     print(" ÉTAPE 11 — SALAIRE PAR ANNÉES D'EXPÉRIENCE (classes de 5 ans)")
@@ -673,7 +727,13 @@ def main() -> None:
                 raise ValueError(f"Aucune année dans {KEY_STATUTS} — relancer 07 et 07a")
             print(f"  Années retenues (sortie 07a) : {ANNEES}")
             statistiques_qualite(chemins[0])
-            construire_cache(chemins[0], chemins[1])
+            ps_recente = None
+            if PS_NOTEBOOK:
+                bruts = [telecharger_source(KEY_PANEL_ANNEE.format(annee=a), f"panel_{a}_11.parquet")
+                         for a in ANNEES]
+                chemins.extend(bruts)
+                ps_recente = prise_service_recente(bruts)
+            construire_cache(chemins[0], chemins[1], ps_recente)
         finally:
             if not args.garder_parquet:
                 for chemin in chemins:
