@@ -236,6 +236,9 @@ ministère (bulletin T1 2026) : salaire théorique de grille (base, résidence e
 `anstat_2025.txt.xlsx`, plus le transport payé), sans filtre « Conforme au barème », avec
 l'ancienneté au mois anniversaire. Le classeur produit compare ces indicateurs à ceux du
 pipeline (salaire payé M1, agents conformes, ancienneté au 1er du mois).
+Le champ est élargi à deux groupes absents du champ strict : les agents sans position dans la
+grille de leur barème (valorisés avec le Barême Général) et les enseignants-chercheurs présents
+dans la paie mais retirés à l'étape 07 (grade `NF`). Le classeur donne les deux champs.
 
 ## Vérifications locales
 
