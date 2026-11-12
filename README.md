@@ -226,9 +226,16 @@ L'orchestrateur et les scripts qui importent le module commun utilisent un loggi
 9. **Chargement Final** : Synchronisation du panel vers PostgreSQL.
 10. **Validation SQL Superset** : Application et contrôle des vues PostgreSQL avec `10_validate_superset_views.py`.
 
-Les scripts `10_correction_gold_trajectoire.py`, `11_analyse_salaire_experience.py`
-et `plus_age_experience.py` sont des traitements complémentaires lancés séparément.
+Les scripts `10_correction_gold_trajectoire.py`, `11_analyse_salaire_experience.py`,
+`12_reconstitution_salaire_grille.py` et `plus_age_experience.py` sont des traitements
+complémentaires lancés séparément.
 Le numéro 10 de l'orchestrateur désigne la validation SQL.
+
+`12_reconstitution_salaire_grille.py` reconstitue la méthode de la note de validation du
+ministère (bulletin T1 2026) : salaire théorique de grille (base, résidence et logement de
+`anstat_2025.txt.xlsx`, plus le transport payé), sans filtre « Conforme au barème », avec
+l'ancienneté au mois anniversaire. Le classeur produit compare ces indicateurs à ceux du
+pipeline (salaire payé M1, agents conformes, ancienneté au 1er du mois).
 
 ## Vérifications locales
 
