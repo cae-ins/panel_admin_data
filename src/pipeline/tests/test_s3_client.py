@@ -112,7 +112,7 @@ def test_paginator_maps_bucket_and_prefix():
     pages = s3.get_paginator("list_objects_v2").paginate(
         Bucket="staging", Prefix="panel_admin/"
     )
-    assert list(pages)[0]["Contents"][0]["Key"] == "staging/panel_admin/a.parquet"
+    assert list(pages)[0]["Contents"][0]["Key"] == "panel_admin/a.parquet"
     assert fake.paginator.calls[-1] == (
         (),
         {"Bucket": "dom-ddi", "Prefix": "staging/panel_admin/"},
@@ -144,8 +144,8 @@ def test_bucket_helpers_map_to_root():
     fake, s3 = make_client()
     s3.head_bucket(Bucket="staging")
     s3.create_bucket(Bucket="bronze")
-    assert fake.calls[0][1] == ("dom-ddi",)
-    assert fake.calls[1][1] == ("dom-ddi",)
+    assert fake.calls[0][2] == {"Bucket": "dom-ddi"}
+    assert fake.calls[1][2] == {"Bucket": "dom-ddi"}
 
 
 def test_unknown_method_kwargs_are_mapped():

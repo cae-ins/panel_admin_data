@@ -45,6 +45,22 @@ def get_bool_env(name: str, default: bool = True) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "y", "on"}
 
 
+def _strip_stage(page: dict, bucket: str) -> dict:
+    """Retire le préfixe d'étape des clés renvoyées (staging/x -> x)."""
+    if not isinstance(page, dict):
+        return page
+    pref = f"{bucket}/"
+    for obj in page.get("Contents", []) or []:
+        if obj["Key"].startswith(pref):
+            obj["Key"] = obj["Key"][len(pref):]
+    for cp in page.get("CommonPrefixes", []) or []:
+        if cp["Prefix"].startswith(pref):
+            cp["Prefix"] = cp["Prefix"][len(pref):]
+    if page.get("Prefix", "").startswith(pref):
+        page["Prefix"] = page["Prefix"][len(pref):]
+    return page
+
+
 class _StageMappedPaginator:
     """Paginator qui préfixe le bucket logique par son étape (staging, bronze...)."""
 
@@ -59,6 +75,10 @@ class _StageMappedPaginator:
             prefix = kwargs.pop("Prefix", "") or ""
             kwargs["Bucket"] = self._root
             kwargs["Prefix"] = f"{bucket}/{prefix}" if prefix else f"{bucket}/"
+            return (
+                _strip_stage(page, bucket)
+                for page in self._paginator.paginate(*args, **kwargs)
+            )
         return self._paginator.paginate(*args, **kwargs)
 
 
@@ -135,20 +155,24 @@ class _StageMappedS3Client:
     def list_objects_v2(self, Bucket, **kwargs):
         prefix = kwargs.pop("Prefix", "") or ""
         mapped = f"{Bucket}/{prefix}" if prefix else f"{Bucket}/"
-        return self._client.list_objects_v2(
-            Bucket=self._root, Prefix=mapped, **kwargs
+        return _strip_stage(
+            self._client.list_objects_v2(Bucket=self._root, Prefix=mapped, **kwargs),
+            Bucket,
         )
 
     def list_objects(self, Bucket, **kwargs):
         prefix = kwargs.pop("Prefix", "") or ""
         mapped = f"{Bucket}/{prefix}" if prefix else f"{Bucket}/"
-        return self._client.list_objects(Bucket=self._root, Prefix=mapped, **kwargs)
+        return _strip_stage(
+            self._client.list_objects(Bucket=self._root, Prefix=mapped, **kwargs),
+            Bucket,
+        )
 
     def head_bucket(self, Bucket, *args, **kwargs):
-        return self._client.head_bucket(self._root, *args, **kwargs)
+        return self._client.head_bucket(Bucket=self._root, **kwargs)
 
     def create_bucket(self, Bucket, *args, **kwargs):
-        return self._client.create_bucket(self._root, *args, **kwargs)
+        return self._client.create_bucket(Bucket=self._root, **kwargs)
 
     def __getattr__(self, name):
         attr = getattr(self._client, name)
