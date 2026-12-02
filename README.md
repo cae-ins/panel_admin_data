@@ -113,6 +113,21 @@ côté MinIO ou PostgreSQL :
 Les étapes `00` à `07a` chargent `.env` avec un chemin relatif
 (`load_dotenv(".env")`) : lancer le pipeline **depuis la racine du dépôt**.
 
+### Bucket racine unique (`MINIO_ROOT_BUCKET`)
+
+Par défaut le pipeline utilise quatre buckets distincts (`staging`, `bronze`,
+`silver`, `gold`). Pour lire et écrire directement dans le bucket unique du
+datalab (`dom-ddi`), renseigner :
+
+```bash
+MINIO_ROOT_BUCKET=dom-ddi
+```
+
+Le client commun (`src/pipeline/common/s3_client.py`) préfixe alors chaque
+accès : `staging/panel_admin/...`, `bronze/panel_admin/...`, `silver/...`,
+`gold/...`. Les étapes du pipeline passent par `create_s3_client()` ; laisser la
+variable vide conserve un bucket distinct par étape.
+
 **Option B : un Secret Kubernetes injecté dans le pod Jupyter.** Aucun fichier
 secret n'est alors présent sur le disque. Le modèle
 [infra/panel-admin-secret.yaml](infra/panel-admin-secret.yaml) (valeurs

@@ -48,6 +48,10 @@ from botocore.client import Config
 import polars as pl
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+import sys
+from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parent))
+from common.s3_client import create_s3_client
 load_dotenv(".env")
 
 # ============================================================
@@ -77,15 +81,7 @@ STATUTS_HORS_BAREME = [
 ]
 
 # --- CLIENT S3 ---
-s3 = boto3.client(
-    "s3",
-    endpoint_url          = MINIO_ENDPOINT,
-    aws_access_key_id     = MINIO_ACCESS_KEY,
-    aws_secret_access_key = MINIO_SECRET_KEY,
-    config                = Config(signature_version="s3v4"),
-    region_name           = "us-east-1",
-    verify                = False,
-)
+s3 = create_s3_client()
 
 print("=" * 70)
 print("IMPUTATION HORS-BARÈME — Forward/Backward fill (1-5 mois)")

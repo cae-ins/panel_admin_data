@@ -82,6 +82,9 @@ import boto3
 from botocore.client import Config
 import polars as pl
 import urllib3
+import sys
+sys.path.append(str(Path(__file__).resolve().parent))
+from common.s3_client import create_s3_client
 
 # Désactiver les warnings SSL pour MinIO local
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -131,20 +134,7 @@ ANNEE_DEBUT_SORTIE = 2024
 # CLIENT S3
 # ============================================================
 
-s3 = boto3.client(
-    "s3",
-    endpoint_url          = MINIO_ENDPOINT,
-    aws_access_key_id     = MINIO_ACCESS_KEY,
-    aws_secret_access_key = MINIO_SECRET_KEY,
-    config                = Config(
-        signature_version = "s3v4",
-        retries           = {"max_attempts": 5, "mode": "adaptive"},
-        connect_timeout   = 30,
-        read_timeout      = 120,
-    ),
-    region_name = "us-east-1",
-    verify      = False,
-)
+s3 = create_s3_client()
 
 
 # ============================================================

@@ -45,10 +45,124 @@ def get_bool_env(name: str, default: bool = True) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "y", "on"}
 
 
+class _StageMappedPaginator:
+    """Paginator qui préfixe le bucket logique par son étape (staging, bronze...)."""
+
+    def __init__(self, paginator, root_bucket: str):
+        self._paginator = paginator
+        self._root = root_bucket
+
+    def paginate(self, *args, **kwargs):
+        kwargs = dict(kwargs)
+        bucket = kwargs.pop("Bucket", None)
+        if bucket is not None:
+            prefix = kwargs.pop("Prefix", "") or ""
+            kwargs["Bucket"] = self._root
+            kwargs["Prefix"] = f"{bucket}/{prefix}" if prefix else f"{bucket}/"
+        return self._paginator.paginate(*args, **kwargs)
+
+
+class _StageMappedS3Client:
+    """Client S3 qui range les buckets logiques sous un bucket racine unique.
+
+    Avec MINIO_ROOT_BUCKET=dom-ddi :
+        bucket logique "staging" + clé "panel_admin/x" -> dom-ddi/staging/panel_admin/x
+    Sans MINIO_ROOT_BUCKET, le client boto3 est utilisé tel quel.
+    """
+
+    def __init__(self, client, root_bucket: str):
+        self._client = client
+        self._root = root_bucket
+
+    def _map(self, bucket: str, key: str):
+        return self._root, f"{bucket}/{key}"
+
+    def _map_kwargs(self, kwargs: dict) -> dict:
+        kwargs = dict(kwargs)
+        if "Bucket" in kwargs:
+            bucket = kwargs.pop("Bucket")
+            if "Key" in kwargs:
+                kwargs["Bucket"], kwargs["Key"] = self._map(bucket, kwargs.pop("Key"))
+            elif "Prefix" in kwargs:
+                prefix = kwargs.pop("Prefix") or ""
+                kwargs["Bucket"] = self._root
+                kwargs["Prefix"] = f"{bucket}/{prefix}" if prefix else f"{bucket}/"
+            else:
+                kwargs["Bucket"] = self._root
+        return kwargs
+
+    def _map_args(self, args, key_pos: int):
+        args = list(args)
+        if args:
+            bucket = args[0]
+            if len(args) > key_pos:
+                args[0], args[key_pos] = self._map(bucket, args[key_pos])
+            else:
+                args[0] = self._root
+        return args
+
+    def get_paginator(self, operation_name: str):
+        return _StageMappedPaginator(
+            self._client.get_paginator(operation_name), self._root
+        )
+
+    def download_file(self, Bucket, Key, Filename, *args, **kwargs):
+        bucket, key = self._map(Bucket, Key)
+        return self._client.download_file(bucket, key, Filename, *args, **kwargs)
+
+    def download_fileobj(self, Bucket, Key, Fileobj, *args, **kwargs):
+        bucket, key = self._map(Bucket, Key)
+        return self._client.download_fileobj(bucket, key, Fileobj, *args, **kwargs)
+
+    def upload_file(self, Filename, Bucket, Key, *args, **kwargs):
+        bucket, key = self._map(Bucket, Key)
+        return self._client.upload_file(Filename, bucket, key, *args, **kwargs)
+
+    def upload_fileobj(self, Fileobj, Bucket, Key, *args, **kwargs):
+        bucket, key = self._map(Bucket, Key)
+        return self._client.upload_fileobj(Fileobj, bucket, key, *args, **kwargs)
+
+    def put_object(self, *args, **kwargs):
+        if args:
+            return self._client.put_object(*self._map_args(args, key_pos=1), **kwargs)
+        return self._client.put_object(**self._map_kwargs(kwargs))
+
+    def head_object(self, *args, **kwargs):
+        if args:
+            return self._client.head_object(*self._map_args(args, key_pos=1), **kwargs)
+        return self._client.head_object(**self._map_kwargs(kwargs))
+
+    def list_objects_v2(self, Bucket, **kwargs):
+        prefix = kwargs.pop("Prefix", "") or ""
+        mapped = f"{Bucket}/{prefix}" if prefix else f"{Bucket}/"
+        return self._client.list_objects_v2(
+            Bucket=self._root, Prefix=mapped, **kwargs
+        )
+
+    def list_objects(self, Bucket, **kwargs):
+        prefix = kwargs.pop("Prefix", "") or ""
+        mapped = f"{Bucket}/{prefix}" if prefix else f"{Bucket}/"
+        return self._client.list_objects(Bucket=self._root, Prefix=mapped, **kwargs)
+
+    def head_bucket(self, Bucket, *args, **kwargs):
+        return self._client.head_bucket(self._root, *args, **kwargs)
+
+    def create_bucket(self, Bucket, *args, **kwargs):
+        return self._client.create_bucket(self._root, *args, **kwargs)
+
+    def __getattr__(self, name):
+        attr = getattr(self._client, name)
+        if callable(attr):
+            def _appel(*args, **kwargs):
+                return attr(*args, **self._map_kwargs(kwargs))
+            return _appel
+        return attr
+
+
 def create_s3_client():
     load_pipeline_env()
     max_attempts = int(os.getenv("S3_MAX_ATTEMPTS", "5"))
-    return boto3.client(
+    client = boto3.client(
         "s3",
         endpoint_url=get_required_env("MINIO_ENDPOINT"),
         aws_access_key_id=get_required_env("MINIO_ACCESS_KEY"),
@@ -62,6 +176,10 @@ def create_s3_client():
         region_name=os.getenv("AWS_REGION", "us-east-1"),
         verify=get_bool_env("MINIO_VERIFY_SSL", False),
     )
+    root_bucket = os.getenv("MINIO_ROOT_BUCKET", "").strip()
+    if root_bucket:
+        return _StageMappedS3Client(client, root_bucket)
+    return client
 
 
 load_pipeline_env()

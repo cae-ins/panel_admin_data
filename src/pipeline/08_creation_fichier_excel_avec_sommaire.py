@@ -40,6 +40,10 @@ import polars as pl
 from openpyxl import load_workbook, Workbook
 from openpyxl.styles import PatternFill, Font, Alignment
 from openpyxl.utils import get_column_letter
+import sys
+from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parent))
+from common.s3_client import create_s3_client
 
 load_dotenv(".env")
 
@@ -77,20 +81,7 @@ CITP_GRANDS_GROUPES = {
     9: "9 - Professions élémentaires",
 }
 
-s3 = boto3.client(
-    "s3",
-    endpoint_url          = MINIO_ENDPOINT,
-    aws_access_key_id     = MINIO_ACCESS_KEY,
-    aws_secret_access_key = MINIO_SECRET_KEY,
-    config                = Config(
-        signature_version = "s3v4",
-        retries           = {"max_attempts": 5, "mode": "adaptive"},
-        connect_timeout   = 30,
-        read_timeout      = 120,
-    ),
-    region_name = "us-east-1",
-    verify      = False,
-)
+s3 = create_s3_client()
 
 print("\n" + "=" * 70)
 print("CRÉATION FICHIER AVEC SOMMAIRE (M1 + M2 côte à côte, P25/P75)")

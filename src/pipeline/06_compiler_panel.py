@@ -56,6 +56,10 @@ from dotenv import load_dotenv
 import boto3
 from botocore.client import Config
 import polars as pl
+import sys
+from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parent))
+from common.s3_client import create_s3_client
 
 load_dotenv(".env")
 
@@ -86,20 +90,7 @@ NOMS_F2_REPRESENTATION = {"461_F2", "462_F2", "463_F2", "464_F2"}
 COLS_MONTANTS_461_464  = ["montant_461", "montant_462", "montant_463", "montant_464"]
 
 # --- CLIENT S3 (MinIO) ---
-s3 = boto3.client(
-    "s3",
-    endpoint_url          = MINIO_ENDPOINT,
-    aws_access_key_id     = MINIO_ACCESS_KEY,
-    aws_secret_access_key = MINIO_SECRET_KEY,
-    config                = Config(
-        signature_version = "s3v4",
-        retries           = {"max_attempts": 5, "mode": "adaptive"},
-        connect_timeout   = 30,
-        read_timeout      = 120,
-    ),
-    region_name = "us-east-1",
-    verify      = False,
-)
+s3 = create_s3_client()
 
 # ============================================================
 # COLONNES RETENUES DANS LE PANEL
