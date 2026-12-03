@@ -91,7 +91,7 @@ DAYS_PER_YEAR   = 365.25
 BAREMES_EXCLUS  = ("GREFFE", "MAGISTRAT", "CORPS DIPL", "CORPS PREF")
 
 OUTDIR   = Path("analyse_experience_out")   # copie locale (inspection)
-CACHE    = OUTDIR / "_cache_trajectoire_statuts_v3_criteres_07b.parquet"
+CACHE    = OUTDIR / "_cache_trajectoire_statuts_v4_trimestre.parquet"
 FICHIER_XLSX = OUTDIR / "salaire_experience.xlsx"
 
 METRIQUES = {
@@ -108,12 +108,11 @@ LIB_METRIQUE = {
 
 # Ventilations : (nom de feuille, colonnes de groupe, description, section)
 GROUPES = [
-    ("Global",                   [],                          "Toutes populations confondues",                 "Synthèse"),
-    ("ParAnnee",                 ["annee"],                   "Par année d'observation",                       "Évolution dans le temps"),
-    ("ParSexe",                  ["sexe"],                    "Par sexe",                                      "Démographie"),
-    ("ParSituationMatrimoniale", ["situation_matrimoniale"],  "Par situation matrimoniale",                    "Démographie"),
-    ("ParGrade",                 ["GRADE"],                   "Par grade normalisé",                           "Grade"),
-    ("ParCITP",                  ["Code_CITP", "Metier_CITP"], "Par code et libellé CITP (métier)",             "Classification CITP"),
+    ("ParTrimestre",             ["trimestre"],                           "Toutes populations confondues, par trimestre",   "Évolution dans le temps"),
+    ("ParSexe",                  ["trimestre", "sexe"],                   "Par trimestre et par sexe",                      "Démographie"),
+    ("ParSituationMatrimoniale", ["trimestre", "situation_matrimoniale"], "Par trimestre et situation matrimoniale",        "Démographie"),
+    ("ParGrade",                 ["trimestre", "GRADE"],                  "Par trimestre et grade normalisé",               "Grade"),
+    ("ParCITP",                  ["trimestre", "Code_CITP", "Metier_CITP"], "Par trimestre, code et libellé CITP (métier)", "Classification CITP"),
 ]
 
 # ============================================================
@@ -258,13 +257,16 @@ def construire_cache(chemin_parquet: Path, chemin_statuts: Path) -> None:
             pl.date(pl.col("annee").cast(pl.Int32),
                     pl.col("mois").cast(pl.Int32), 1).alias("_periode"),
         ])
-        .with_columns(
+        .with_columns([
             ((pl.col("_periode") - pl.col("_ps_dt")).dt.total_days() / DAYS_PER_YEAR)
-            .cast(pl.Float32).alias("annees_experience")
-        )
+            .cast(pl.Float32).alias("annees_experience"),
+            pl.format("{}-T{}", pl.col("annee").cast(pl.Int32),
+                      ((pl.col("mois").cast(pl.Int32) - 1) // 3 + 1)).alias("trimestre"),
+        ])
         .select([
             pl.col("matricule").cast(pl.Utf8),
             pl.col("annee").cast(pl.Int32),
+            pl.col("trimestre"),
             pl.col("_sexe_std").alias("sexe"),   # Homme / Femme, comme 07b (SEXE_STD de l'étape 07)
             pl.col("annees_experience"),
             pl.col("m1"), pl.col("m2"),
@@ -389,6 +391,7 @@ def tableau_annee_exacte(lf: pl.LazyFrame, metrique: str, annees: int,
 ENTETES = {
     "classe_experience": "Classe d'expérience",
     "annee": "Année",
+    "trimestre": "Trimestre",
     "sexe": "Sexe",
     "situation_matrimoniale": "Situation matrimoniale",
     "GRADE": "Grade",
@@ -470,7 +473,7 @@ def _ajuster_largeurs(ws, blocs):
         for j, c in enumerate(df.columns, start=1):
             if c in _COLS_NUMERIQUES:
                 largeur = 20 if c in {"salaire_moyen", "salaire_median"} else 18
-            elif c == "annee":
+            elif c in ("annee", "trimestre"):
                 largeur = 12
             elif c == "classe_experience":
                 largeur = 22
@@ -564,6 +567,7 @@ def ecrire_metadonnees(wb, annees_couvertes):
         ("Sources", f"s3://{BUCKET_GOLD}/{KEY_PANEL} (prise_service corrigée) ; s3://{BUCKET_GOLD}/{KEY_STATUTS} (statuts et montants après imputation 07a). Jointure matricule × mois_annee ; seules les périodes communes sont analysées. Sortie : s3://{BUCKET_STAGING}/{OUTPUT_KEY}."),
         ("Années couvertes", annees_couvertes),
         ("Calcul expérience", "annees_experience = (période d'observation − prise_service corrigée) / 365,25 ; classement dans la tranche de 5 ans inférieure. L'indicateur anciennete_a_la_periode arrondi du panel n'est pas utilisé pour les seuils exacts."),
+        ("Trimestres", "Chaque ventilation est découpée par trimestre civil de la période d'observation (T1 = janvier-mars, T2 = avril-juin, T3 = juillet-septembre, T4 = octobre-décembre), noté AAAA-Tn."),
         ("Classes (5 ans)", "[0-5[, [5-10[, [10-15[, [15-20[, [20-25[, [25-30[, [30-35[, [35-40[, [40-45[, [45+."),
         ("Exclusions M1", "Statut différent de « Conforme au barème » ; organisme 59 ; montant_brut_sans_ind_sans_alloc ≤ 0 ou null."),
         ("Exclusions M2", "Statut_Total différent de « Conforme au barème » ; organisme 59 ; montant_brut_total ≤ 0 ou null."),
@@ -637,7 +641,7 @@ def main() -> None:
     dates_sources = [s3.head_object(Bucket=BUCKET_GOLD, Key=key)["LastModified"].timestamp()
                      for key in sources]
     if (CACHE.exists() and not args.force
-            and "_organisme" in pl.scan_parquet(str(CACHE)).collect_schema().names()
+            and {"_organisme", "trimestre"} <= set(pl.scan_parquet(str(CACHE)).collect_schema().names())
             and CACHE.stat().st_mtime >= max(dates_sources)):
         print(f"  ↺ Cache local réutilisé : {CACHE}  (--force pour reconstruire)")
     else:
@@ -685,7 +689,7 @@ def main() -> None:
         desc = f"Agents ayant {annees} années d'expérience révolues [{annees}, {annees + 1}["
         blocs = []
         for metrique in METRIQUES:
-            for libelle, groupe in (("Ensemble", []), ("Par année", ["annee"])):
+            for libelle, groupe in (("Ensemble", []), ("Par trimestre", ["trimestre"])):
                 df = tableau_annee_exacte(lf, metrique, annees, groupe)
                 blocs.append((f"{LIB_METRIQUE[metrique]} — {libelle}", df))
         blocs_par_feuille[nom_feuille] = (f"Expérience : {annees} ans révolus", desc, blocs)
@@ -697,10 +701,10 @@ def main() -> None:
              publier=not args.sans_upload)
 
     print("\n" + "=" * 70)
-    print(" APERÇU — Global · M1 sans allocation familiale")
+    print(" APERÇU — Par trimestre · M1 sans allocation familiale")
     print("=" * 70)
     with pl.Config(tbl_rows=15, tbl_cols=12, fmt_str_lengths=22):
-        print(blocs_par_feuille["Global"][2][0][1])
+        print(blocs_par_feuille["ParTrimestre"][2][0][1])
 
     print("\n" + "=" * 70)
     print(f" ✅ TERMINÉ — {len(GROUPES)} ventilations, 2 cohortes × 2 métriques")
