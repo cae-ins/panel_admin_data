@@ -19,7 +19,7 @@
 # Mêmes critères que 07b : années de la sortie 07a (2024 et suivantes),
 # sexe = SEXE_STD (Homme / Femme), quartiles P25/P75 « nearest ».
 # Ordre de lancement : 06 → 10 → 07 → 07a → 07b → 08 → 11.
-# Sortie  : s3://staging/panel_admin/exports_gold/salaire_experience.xlsx
+# Sortie  : s3://gold/panel_admin/exports_gold/salaire_experience.xlsx
 #
 # Structure du classeur produit :
 #   SOMMAIRE        — définitions M1/M2 + navigation cliquable
@@ -76,7 +76,6 @@ MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "")
 MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "")
 
 BUCKET_GOLD    = os.getenv("BUCKET_GOLD", "gold")
-BUCKET_STAGING = os.getenv("BUCKET_STAGING", "staging")
 
 KEY_PANEL      = "panel_admin/trajectoire-pro/panel_trajectoire_clean.parquet"
 KEY_STATUTS    = "panel_admin/base_avec_statut_corrigee.parquet"
@@ -564,7 +563,7 @@ def ecrire_metadonnees(wb, annees_couvertes):
         ("M2", "Méthodo 2 — Population « Statut_Total conforme (barème) ». Variable : montant_brut_total après 07a (tous codes postes), comme 07b. Statut_Total est calculé en amont (étape 07) sur le brut hors postes 461 à 464 ; ces postes servent au contrôle seulement. Organisme 59 exclu (M1 et M2)."),
         ("Sexe", "SEXE_STD de l'étape 07 (Homme / Femme), identique à 07b."),
         ("Quartiles", "P25 et P75 calculés avec la méthode « nearest », comme 07b."),
-        ("Sources", f"s3://{BUCKET_GOLD}/{KEY_PANEL} (prise_service corrigée) ; s3://{BUCKET_GOLD}/{KEY_STATUTS} (statuts et montants après imputation 07a). Jointure matricule × mois_annee ; seules les périodes communes sont analysées. Sortie : s3://{BUCKET_STAGING}/{OUTPUT_KEY}."),
+        ("Sources", f"s3://{BUCKET_GOLD}/{KEY_PANEL} (prise_service corrigée) ; s3://{BUCKET_GOLD}/{KEY_STATUTS} (statuts et montants après imputation 07a). Jointure matricule × mois_annee ; seules les périodes communes sont analysées. Sortie : s3://{BUCKET_GOLD}/{OUTPUT_KEY}."),
         ("Années couvertes", annees_couvertes),
         ("Calcul expérience", "annees_experience = (période d'observation − prise_service corrigée) / 365,25 ; classement dans la tranche de 5 ans inférieure. L'indicateur anciennete_a_la_periode arrondi du panel n'est pas utilisé pour les seuils exacts."),
         ("Trimestres", "Chaque ventilation est découpée par trimestre civil de la période d'observation (T1 = janvier-mars, T2 = avril-juin, T3 = juillet-septembre, T4 = octobre-décembre), noté AAAA-Tn."),
@@ -611,10 +610,10 @@ def exporter(blocs_par_feuille: dict, ordre_sommaire: list,
 
     if publier:
         s3.upload_file(
-            str(FICHIER_XLSX), BUCKET_STAGING, OUTPUT_KEY,
+            str(FICHIER_XLSX), BUCKET_GOLD, OUTPUT_KEY,
             ExtraArgs={"ContentType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
         )
-        print(f"  ✓ Uploadé : s3://{BUCKET_STAGING}/{OUTPUT_KEY}")
+        print(f"  ✓ Uploadé : s3://{BUCKET_GOLD}/{OUTPUT_KEY}")
 
 # ============================================================
 # MAIN
@@ -633,7 +632,7 @@ def main() -> None:
     print(" ÉTAPE 11 — SALAIRE PAR ANNÉES D'EXPÉRIENCE (classes de 5 ans)")
     print(f" Source expérience : s3://{BUCKET_GOLD}/{KEY_PANEL}")
     print(f" Source conformité : s3://{BUCKET_GOLD}/{KEY_STATUTS}")
-    print(f" Sortie : {FICHIER_XLSX if args.sans_upload else f's3://{BUCKET_STAGING}/{OUTPUT_KEY}'}")
+    print(f" Sortie : {FICHIER_XLSX if args.sans_upload else f's3://{BUCKET_GOLD}/{OUTPUT_KEY}'}")
     print("=" * 70)
 
     # Les sorties amont sont lues telles quelles : aucune étape 06/07/07a/10 relancée.
@@ -708,7 +707,7 @@ def main() -> None:
 
     print("\n" + "=" * 70)
     print(f" ✅ TERMINÉ — {len(GROUPES)} ventilations, 2 cohortes × 2 métriques")
-    print(f"    {FICHIER_XLSX if args.sans_upload else f's3://{BUCKET_STAGING}/{OUTPUT_KEY}'}")
+    print(f"    {FICHIER_XLSX if args.sans_upload else f's3://{BUCKET_GOLD}/{OUTPUT_KEY}'}")
     print("=" * 70 + "\n")
 
 
