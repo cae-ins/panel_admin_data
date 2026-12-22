@@ -20,6 +20,7 @@
 import io
 import os
 import re
+import sys
 import tempfile
 import unicodedata
 from math import ceil
@@ -145,6 +146,7 @@ print(f"Fichiers dans staging : {len(fichiers_minio)}\n")
 
 nb_ok  = 0
 nb_err = 0
+en_erreur: list[str] = []
 
 for chemin_objet in fichiers_minio:
     periode     = os.path.splitext(os.path.basename(chemin_objet))[0]
@@ -262,6 +264,7 @@ for chemin_objet in fichiers_minio:
     except Exception as e:
         print(f"✗ ERREUR : {e}")
         nb_err += 1
+        en_erreur.append(nom_fichier)
         if tmp_path and os.path.exists(tmp_path):
             os.unlink(tmp_path)
 
@@ -277,5 +280,13 @@ print()
 print(f"Fichiers traités avec succès : {nb_ok}")
 print(f"Erreurs                      : {nb_err}")
 print(f"\nFichiers Parquet disponibles dans : s3://{BUCKET_BRONZE}/{PREFIX_BRONZE}/")
+
+if nb_err or nb_ok == 0:
+    # Code retour non nul : l'orchestrateur s'arrête au lieu de continuer sans ces mois
+    print("\n✗ INGESTION BRONZE INCOMPLÈTE")
+    print(f"  Fichiers en erreur : {', '.join(en_erreur) or 'aucun fichier trouvé dans staging'}")
+    print("  Corriger ou retirer ces fichiers de staging, puis relancer l'étape 02.")
+    sys.exit(1)
+
 print("\n✓ INGESTION BRONZE TERMINÉE")
 print("Prochaine étape : exécuter 03_bronze_to_silver.py")

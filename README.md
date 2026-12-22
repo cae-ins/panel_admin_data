@@ -176,7 +176,9 @@ python orchestrateur.py --force
 
 ### Idempotence
 
-Après chaque étape réussie, l'orchestrateur enregistre la progression dans `reports/.pipeline_state.json`. En cas d'échec, relancer avec `--resume` reprend automatiquement à la première étape non complétée sans re-traiter les données déjà produites. Après un run complet sans erreur, ce fichier est supprimé automatiquement.
+Après chaque étape réussie, l'orchestrateur enregistre la progression dans `reports/.pipeline_state.json`. En cas d'échec, `--resume` reprend le plan du run interrompu (complet, `--depuis` ou `--etapes`) à sa première étape obligatoire non complétée, puis relance toutes les étapes suivantes. Il ne se combine pas avec `--depuis` ni `--etapes`. Quand un run va au bout, ce fichier est supprimé automatiquement.
+
+L'orchestrateur renvoie le code 1 si une étape obligatoire échoue ou si un ID d'étape est inconnu. L'échec d'une étape optionnelle (00, 04) n'arrête pas le run. Les étapes 02 et 03 échouent si un seul fichier mensuel est illisible ; l'étape 03 s'arrête alors avant d'écrire le Silver.
 
 | Scénario | Commande |
 |----------|----------|

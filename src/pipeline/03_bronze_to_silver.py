@@ -22,6 +22,7 @@ import gc
 import io
 import os
 import re
+import sys
 import tempfile
 import unicodedata
 from dotenv import load_dotenv
@@ -343,6 +344,7 @@ stats_matching_par_periode: list[dict] = []
 
 nb_ok  = 0
 nb_err = 0
+en_erreur: list[str] = []
 
 for cle in cles_bronze:
     periode = os.path.splitext(os.path.basename(cle))[0]
@@ -477,8 +479,15 @@ for cle in cles_bronze:
     except Exception as e:
         print(f"✗ ERREUR : {e}")
         nb_err += 1
+        en_erreur.append(periode)
 
     gc.collect()
+
+if nb_err or nb_ok == 0:
+    # Arrêt avant l'écriture : le Silver existant n'est pas remplacé par une version incomplète
+    print("\n✗ SILVER NON ÉCRIT")
+    print(f"  Périodes en erreur : {', '.join(en_erreur) or 'aucune période exploitable dans bronze'}")
+    sys.exit(1)
 
 # ============================================================
 # ÉCRITURE SILVER (un fichier par année)

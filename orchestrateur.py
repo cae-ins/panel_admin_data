@@ -183,23 +183,41 @@ def verifier_scripts(repertoire: str) -> list[str]:
     return manquants
 
 
-def charger_etat() -> set[str]:
-    """Retourne les IDs d'étapes complétées lors du run précédent."""
+def charger_etat() -> tuple[list[str], set[str]]:
+    """Retourne le plan du run précédent et les IDs d'étapes qu'il a complétées."""
     if not STATE_FILE.exists():
-        return set()
+        return IDS_ETAPES, set()
     try:
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-        return set(data.get("completed", []))
+        # "plan" absent : état écrit par une ancienne version → pipeline complet
+        return data.get("plan", IDS_ETAPES), set(data.get("completed", []))
     except Exception:
-        return set()
+        return IDS_ETAPES, set()
 
 
-def sauvegarder_etat(completed: set[str]) -> None:
+def sauvegarder_etat(plan: list[str], completed: set[str]) -> None:
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     STATE_FILE.write_text(
-        json.dumps({"date": datetime.now().isoformat(), "completed": sorted(completed)}, indent=2),
+        json.dumps(
+            {"date": datetime.now().isoformat(), "plan": plan, "completed": sorted(completed)},
+            indent=2,
+        ),
         encoding="utf-8",
     )
+
+
+def etapes_a_sauter(selection: list[dict], completed: set[str]) -> set[str]:
+    """IDs qui précèdent la première étape obligatoire non complétée.
+
+    Tout ce qui suit ce point est relancé, même si c'était déjà complété :
+    ses entrées vont être réécrites.
+    """
+    a_sauter = set()
+    for e in selection:
+        if e["id"] not in completed and not e["optionnelle"]:
+            break
+        a_sauter.add(e["id"])
+    return a_sauter
 
 
 def effacer_etat() -> None:
@@ -321,12 +339,19 @@ if __name__ == "__main__":
     parser.add_argument("--depuis", help="Reprendre à partir d'un ID d'étape.")
     parser.add_argument("--etapes", nargs="+", help="Lancer uniquement ces étapes.")
     parser.add_argument("--dry-run", action="store_true", help="Afficher le plan sans exécuter.")
-    parser.add_argument("--resume", action="store_true", help="Sauter les étapes déjà complétées lors du run précédent.")
+    parser.add_argument("--resume", action="store_true", help="Reprendre le run précédent à sa première étape obligatoire non complétée.")
     parser.add_argument("--force", action="store_true", help="Effacer l'état précédent et tout re-exécuter.")
     args = parser.parse_args()
 
+    if args.resume and (args.etapes or args.depuis):
+        parser.error("--resume reprend le plan du run précédent : ne pas le combiner avec --etapes ou --depuis")
+
     # Sélection des étapes
     if args.etapes:
+        inconnus = [i for i in args.etapes if i not in IDS_ETAPES]
+        if inconnus:
+            logger.error("ID d'étape inconnu", extra={"step_id": ",".join(inconnus)})
+            sys.exit(1)
         selection = [e for e in ETAPES if e["id"] in args.etapes]
         selection.sort(key=lambda e: IDS_ETAPES.index(e["id"]))
     elif args.depuis:
@@ -343,7 +368,11 @@ if __name__ == "__main__":
         effacer_etat()
         logger.info("--force : état du run précédent effacé")
 
-    etapes_completees = charger_etat() if args.resume else set()
+    etapes_completees = set()
+    if args.resume:
+        plan, deja_faites = charger_etat()
+        selection = [e for e in ETAPES if e["id"] in plan]
+        etapes_completees = etapes_a_sauter(selection, deja_faites)
     if etapes_completees:
         logger.info(
             "--resume : étapes déjà complétées",
@@ -374,17 +403,25 @@ if __name__ == "__main__":
     if args.dry_run:
         logger.info("Dry-run — plan d'exécution :")
         for e in selection:
-            logger.info(f"  [{e['id']:>3}] {e['nom']}")
+            suffixe = " (sautée)" if e["id"] in etapes_completees else ""
+            logger.info(f"  [{e['id']:>3}] {e['nom']}{suffixe}")
         logger.info("Dry-run terminé", extra={"step_count": len(selection)})
         sys.exit(0)
 
     debut_dt     = datetime.now()
     debut_global = time.time()
     resultats    = []
+    arret        = False   # True si une étape obligatoire a échoué
+    plan         = [e["id"] for e in selection]
+    a_sauter     = set(etapes_completees)
+
+    # Écrit dès le départ : un échec à la première étape ne doit pas laisser
+    # en place l'état d'un run plus ancien.
+    sauvegarder_etat(plan, etapes_completees)
 
     for etape in selection:
         # Skip si déjà complétée (mode --resume)
-        if etape["id"] in etapes_completees:
+        if etape["id"] in a_sauter:
             logger.info(
                 "Étape ignorée (déjà complétée)",
                 extra={"step_id": etape["id"], "step_name": etape["nom"]},
@@ -404,7 +441,7 @@ if __name__ == "__main__":
             if res.returncode == 0:
                 resultats.append({"id": etape["id"], "nom": etape["nom"], "statut": "OK", "duree": duree})
                 etapes_completees.add(etape["id"])
-                sauvegarder_etat(etapes_completees)
+                sauvegarder_etat(plan, etapes_completees)
                 logger.info(
                     "Succès étape",
                     extra={
@@ -431,6 +468,7 @@ if __name__ == "__main__":
                         "Arrêt du pipeline après échec obligatoire",
                         extra={"step_id": etape["id"], "step_name": etape["nom"]},
                     )
+                    arret = True
                     break
 
         except Exception:
@@ -438,12 +476,17 @@ if __name__ == "__main__":
                 "Erreur critique pendant l'étape",
                 extra={"step_id": etape["id"], "step_name": etape["nom"]},
             )
+            resultats.append({
+                "id": etape["id"], "nom": etape["nom"], "statut": "ERREUR",
+                "duree": time.time() - debut,
+            })
+            arret = True
             break
 
     duree_totale = time.time() - debut_global
 
-    # Effacer l'état si le run est complet sans erreur (réinitialisation propre)
-    if not any(r["statut"] == "ERREUR" for r in resultats):
+    # Effacer l'état si le run est allé au bout (seules des étapes optionnelles ont pu échouer)
+    if not arret:
         effacer_etat()
 
     logger.info("=" * 70)
@@ -465,3 +508,6 @@ if __name__ == "__main__":
     rapport = generer_rapport_md(resultats, duree_totale, debut_dt, args, log_file, PIPELINE_DIR)
     logger.info(f"Rapport généré : {rapport}")
     uploader_logs_minio(log_file, rapport, debut_dt)
+
+    if arret:
+        sys.exit(1)
