@@ -359,6 +359,18 @@ def stats_groupe(df: pl.DataFrame | None, col_groupe: str,
     }
 
 
+def effectif_mensuel_moyen(sub: pl.DataFrame) -> int:
+    """Effectif moyen par mois d'un groupe réparti sur plusieurs lignes par mois.
+
+    Somme les lignes de chaque mois (ex. les métiers d'un grand groupe CITP),
+    puis moyenne les mois. Une moyenne directe des lignes donnerait l'effectif
+    moyen par métier."""
+    if len(sub) == 0 or "Effectif" not in sub.columns:
+        return 0
+    par_mois = sub.group_by(["ANNEE", "MOIS_NUM"]).agg(pl.col("Effectif").sum())
+    return int(round(par_mois["Effectif"].mean()))
+
+
 def agreger_par(df: pl.DataFrame | None, group_cols: list[str]) -> pl.DataFrame:
     """Agrège df sur group_cols avec moyennes pondérées des stats."""
     if df is None or len(df) == 0:
@@ -615,7 +627,7 @@ def calculer_stats(annee: int) -> dict:
                 if _citp_m2 is not None and len(_citp_m2) > 0 and "GRAND_GROUPE" in _citp_m2.columns
                 else pl.DataFrame())
         s1 = {
-            "eff": int(round(sub1["Effectif"].mean())) if len(sub1) > 0 and "Effectif" in sub1.columns else 0,
+            "eff": effectif_mensuel_moyen(sub1),
             "rev": stat_pondere(sub1, "Revenu_moyen") if len(sub1) > 0 else None,
             "p25": stat_pondere(sub1, "Revenu_p25")   if len(sub1) > 0 else None,
             "p75": stat_pondere(sub1, "Revenu_p75")   if len(sub1) > 0 else None,
@@ -623,7 +635,7 @@ def calculer_stats(annee: int) -> dict:
                           if len(sub1) > 0 and "Code_CITP" in sub1.columns else 0,
         }
         s2 = {
-            "eff": int(round(sub2["Effectif"].mean())) if len(sub2) > 0 and "Effectif" in sub2.columns else 0,
+            "eff": effectif_mensuel_moyen(sub2),
             "rev": stat_pondere(sub2, "Revenu_moyen") if len(sub2) > 0 else None,
             "p25": stat_pondere(sub2, "Revenu_p25")   if len(sub2) > 0 else None,
             "p75": stat_pondere(sub2, "Revenu_p75")   if len(sub2) > 0 else None,
@@ -632,7 +644,7 @@ def calculer_stats(annee: int) -> dict:
                 if _citp_m3 is not None and len(_citp_m3) > 0 and "GRAND_GROUPE" in _citp_m3.columns
                 else pl.DataFrame())
         s3 = {
-            "eff": int(round(sub3["Effectif"].mean())) if len(sub3) > 0 and "Effectif" in sub3.columns else 0,
+            "eff": effectif_mensuel_moyen(sub3),
             "rev": stat_pondere(sub3, "Revenu_moyen") if len(sub3) > 0 else None,
             "p25": stat_pondere(sub3, "Revenu_p25")   if len(sub3) > 0 else None,
             "p75": stat_pondere(sub3, "Revenu_p75")   if len(sub3) > 0 else None,
